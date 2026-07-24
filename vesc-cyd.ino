@@ -235,7 +235,6 @@ BLECharacteristic* bleTxChar         = nullptr;
 BLECharacteristic* bleRxChar         = nullptr;
 bool               btBridgeActive    = false;
 volatile int       melodyRequest     = -1;
-int                musicPage         = 0;
 TaskHandle_t       btBridgeTaskHandle = nullptr;
 volatile bool      btBridgeStop      = false;
 volatile bool      btClientConnected = false;
@@ -532,8 +531,6 @@ float disp_currentA = 0;
 
 float disp_powerW = 0;
 float disp_speedKmh = 0;
-float start_ah = -1.0;
-float start_wh = -1.0;
 
 float disp_trip_km = 0;
 int   disp_batPercent = 0;
@@ -1374,8 +1371,6 @@ static void releaseStatsSprites() {
   if (statsCellMidInit)   { statsCellMidSpr.deleteSprite();   statsCellMidInit   = false; }
 }
 
-static void releasePopupChipSprite();
-
 static void drawStatsBigValue(int dstX, int dstY, int cellW,
                               const char* big, const char* unit,
                               uint16_t bigColor, uint16_t unitColor,
@@ -2034,7 +2029,7 @@ void drawSettingsStatic3() {
   const int topPad    = 30;
   const int bottomPad = 18;
   const int avail     = 240 - topPad - bottomPad;
-  const int gY        = 10;
+  const int gY        = GAP_Y;
   const int totalH    = btnH * 5 + gY * 4;
   int       sY        = topPad + (avail - totalH) / 2;
   if (sY < topPad) sY = topPad;
@@ -2079,49 +2074,42 @@ void drawSettingsStatic3() {
 }
 
 static TFT_eSprite popupChipSpr(&tft);
-static bool        popupChipInit = false;
 static const int   POPUP_CHIP_W  = 80;
 static const int   POPUP_CHIP_H  = 36;
 
-static bool ensurePopupChipSprite() {
-  if (popupChipInit) return true;
-  popupChipSpr.setColorDepth(16);
-  if (popupChipSpr.createSprite(POPUP_CHIP_W, POPUP_CHIP_H) == nullptr) {
-    return false;
-  }
-  popupChipInit = true;
-  return true;
-}
-static void releasePopupChipSprite() {
-  if (!popupChipInit) return;
-  popupChipSpr.deleteSprite();
-  popupChipInit = false;
-}
-
-static void drawPopupBigChipSprite(int cx, int cy, const char* text, uint16_t accent) {
+// Chip is rendered into a sprite sized to its screen slot (maxW), so the
+// rounded border can never be clipped by a fixed-size canvas and the value
+// text always fits.  maxW must stay <= the gap between the stepper buttons on
+// each screen so the push does not erase them.
+static void drawPopupBigChipSprite(int cx, int cy, const char* text,
+                                   uint16_t accent, int maxW = POPUP_CHIP_W) {
   using namespace cockpit;
-  if (!ensurePopupChipSprite()) {
-    tft.fillRect(cx - POPUP_CHIP_W / 2, cy - POPUP_CHIP_H / 2,
-                 POPUP_CHIP_W, POPUP_CHIP_H, BG_COLOR);
+  if (maxW < 24) maxW = 24;
+  const int chipH = POPUP_CHIP_H;
+
+  popupChipSpr.setColorDepth(16);
+  if (popupChipSpr.createSprite(maxW, chipH) == nullptr) {
+    tft.fillRect(cx - maxW / 2, cy - chipH / 2, maxW, chipH, BG_COLOR);
     drawCockpitBigChip(cx, cy, text, accent);
     return;
   }
-  popupChipSpr.fillSprite(BG_COLOR);
 
+  popupChipSpr.fillSprite(BG_COLOR);
   popupChipSpr.setFreeFont(FF2);
-  const int textW = popupChipSpr.textWidth(text);
-  const int w = textW + 20;
-  const int h = 30;
-  const int x = (POPUP_CHIP_W - w) / 2;
-  const int y = (POPUP_CHIP_H - h) / 2;
+  int w = popupChipSpr.textWidth(text) + 20;
+  if (w > maxW - 4) w = maxW - 4;
+  const int h = chipH - 6;
+  const int x = (maxW - w) / 2;
+  const int y = (chipH - h) / 2;
   popupChipSpr.fillRoundRect(x, y, w, h, 6, GLASS_FILL);
   popupChipSpr.drawRoundRect(x, y, w, h, 6, accent);
   popupChipSpr.drawFastHLine(x + 4, y + 1, w - 8, GLASS_HI);
   popupChipSpr.setTextColor(accent, GLASS_FILL);
   popupChipSpr.setTextDatum(MC_DATUM);
-  popupChipSpr.drawString(text, POPUP_CHIP_W / 2, POPUP_CHIP_H / 2 + 2);
+  popupChipSpr.drawString(text, maxW / 2, chipH / 2 + 2);
 
-  popupChipSpr.pushSprite(cx - POPUP_CHIP_W / 2, cy - POPUP_CHIP_H / 2);
+  popupChipSpr.pushSprite(cx - maxW / 2, cy - chipH / 2);
+  popupChipSpr.deleteSprite();
 }
 
 void drawCanIdValue() {
@@ -2131,26 +2119,26 @@ void drawCanIdValue() {
   if (canIdNorm < 1) snprintf(buf, sizeof(buf), "OFF");
   else               snprintf(buf, sizeof(buf), "%d", canIdNorm);
   const uint16_t accent = (canIdNorm < 1) ? TEXT_MUTED : NEON_CYAN;
-  drawPopupBigChipSprite(160, 110, buf, accent);
+  drawPopupBigChipSprite(160, 124, buf, accent);
 }
 
 void drawPopupCanId() {
   using namespace cockpit;
   drawCockpitHeader("CAN DEVICES");
 
-  drawCockpitPanel(14, 34, 292, 158, NEON_CYAN, "2ND ESC / CAN BUS");
+  drawCockpitPanel(14, 30, 292, 170, NEON_CYAN, "2ND ESC / CAN BUS");
 
   tft.setFreeFont(GLCD);
   tft.setTextColor(TEXT_MUTED, BG_COLOR);
   tft.setTextDatum(MC_DATUM);
-  tft.drawString("OFF / 1 - 127", 160, 62);
+  tft.drawString("OFF / 1 - 127", 160, 70);
 
-  drawCockpitStepperBtn(70,  90, 50, 40, true,  NEON_CYAN);
-  drawCockpitStepperBtn(200, 90, 50, 40, false, NEON_CYAN);
+  drawCockpitStepperBtn(70,  104, 50, 40, true,  NEON_CYAN);
+  drawCockpitStepperBtn(200, 104, 50, 40, false, NEON_CYAN);
 
   drawCanIdValue();
 
-  drawCockpitActionBtn(110, 145, 100, 35, "CANCEL", 3, CPI_CROSS);
+  drawCockpitActionBtn(110, 204, 100, 28, "CANCEL", 3, CPI_CROSS);
 }
 
 namespace cells_layout {
@@ -2177,7 +2165,7 @@ void drawVoltCalValue() {
   const int v = normalizeVoltageCalX1000(voltageCalX1000);
   char buf[12];
   snprintf(buf, sizeof(buf), "%d.%03d", v / 1000, v % 1000);
-  drawPopupBigChipSprite(160, VCAL_STEP_Y + CHIP_OFFS_Y, buf, NEON_CYAN);
+  drawPopupBigChipSprite(160, VCAL_STEP_Y + CHIP_OFFS_Y, buf, NEON_CYAN, 100);
 }
 
 void drawPopupCells() {
@@ -2228,7 +2216,7 @@ namespace autolock_layout {
   constexpr int STEP_MINUS_X = 40, STEP_PLUS_X = 234, STEP_Y = 118, STEP_W = 46, STEP_H = 40;
   constexpr int CHIP_CX = 160, CHIP_CY = 138;
   constexpr int STATUS_Y = 180;
-  constexpr int BACK_X = 110, BACK_Y = 206, BACK_W = 100, BACK_H = 28;
+  constexpr int BACK_X = 110, BACK_Y = 204, BACK_W = 100, BACK_H = 28;
 }
 
 static void autoLockFormatTimeout(char* out, size_t sz) {
@@ -2255,7 +2243,7 @@ static void drawAutoLockValues() {
   using namespace autolock_layout;
   char buf[16];
   autoLockFormatTimeout(buf, sizeof(buf));
-  drawPopupBigChipSprite(CHIP_CX, CHIP_CY, buf, NEON_CYAN);
+  drawPopupBigChipSprite(CHIP_CX, CHIP_CY, buf, NEON_CYAN, 110);
 }
 
 static void drawAutoLockToggleBtn() {
@@ -3108,6 +3096,8 @@ void drawPopupDiagStatic() {
   tft.drawString("ESC 1", 140, 62);
   tft.setTextColor(NEON_MAGENTA, BG_COLOR);
   tft.drawString("ESC 2", 232, 62);
+  tft.setTextColor(TEXT_MUTED, BG_COLOR);
+  tft.drawString("LOCAL", 140, 76);
 
   drawCockpitIcon(32, 96,  CPI_THERMO, NEON_AMBER);
   drawCockpitIcon(32, 124, CPI_CHIP,   NEON_AMBER);
@@ -3592,8 +3582,6 @@ void syncTelemetryToGlobals() {
     disp_currentA = telemetry.disp_currentA;
     disp_powerW = telemetry.disp_powerW;
     disp_speedKmh = telemetry.disp_speedKmh;
-    start_ah = telemetry.start_ah;
-    start_wh = telemetry.start_wh;
     disp_trip_km = telemetry.disp_trip_km;
     disp_batPercent = telemetry.disp_batPercent;
     disp_tempMosfet = telemetry.disp_tempMosfet;
@@ -3768,12 +3756,6 @@ namespace vesclock {
 
 struct MusicNote { uint16_t freq; float dur; uint16_t gapMs; };
 
-static const MusicNote MELODY_0[] = {
-  {1318, 0.15f, 180}, {1174, 0.15f, 180}, {739, 0.30f, 330}, {830, 0.30f, 330},
-  {1109, 0.15f, 180}, {987, 0.15f, 180}, {587, 0.30f, 330}, {659, 0.30f, 330},
-  {987, 0.15f, 180}, {880, 0.15f, 180}, {554, 0.30f, 330}, {659, 0.30f, 330},
-  {880, 0.50f, 600},
-};
 static const MusicNote MELODY_1[] = {
   {440, 0.50f, 550}, {440, 0.50f, 550}, {440, 0.50f, 550}, {349, 0.35f, 400},
   {523, 0.15f, 180}, {440, 0.50f, 550}, {349, 0.35f, 400}, {523, 0.15f, 180},
@@ -3792,35 +3774,10 @@ static const MusicNote MELODY_3[] = {
   {587,0.13f,150},{523,0.13f,150},{494,0.35f,400},{587,0.25f,280},{659,0.30f,330},
   {523,0.30f,330},{440,0.30f,330},{440,0.40f,450},
 };
-static const MusicNote MELODY_4[] = {
-  {523,0.20f,180},{523,0.13f,150},{587,0.30f,330},{523,0.30f,330},{698,0.30f,330},
-  {659,0.50f,550},{523,0.20f,180},{523,0.13f,150},{587,0.30f,330},{523,0.30f,330},
-  {784,0.30f,330},{698,0.50f,550},
-};
-static const MusicNote MELODY_5[] = {
-  {523,0.30f,330},{523,0.30f,330},{784,0.30f,330},{784,0.30f,330},{880,0.30f,330},
-  {880,0.30f,330},{784,0.50f,550},{698,0.30f,330},{698,0.30f,330},{659,0.30f,330},
-  {659,0.30f,330},{587,0.30f,330},{587,0.30f,330},{523,0.50f,550},
-};
-static const MusicNote MELODY_6[] = {
-  {659,0.30f,330},{659,0.30f,330},{698,0.30f,330},{784,0.30f,330},{784,0.30f,330},
-  {698,0.30f,330},{659,0.30f,330},{587,0.30f,330},{523,0.30f,330},{523,0.30f,330},
-  {587,0.30f,330},{659,0.30f,330},{659,0.45f,400},{587,0.15f,180},{587,0.50f,550},
-};
-static const MusicNote MELODY_7[] = {
-  {659,0.25f,280},{659,0.25f,280},{659,0.45f,500},{659,0.25f,280},{659,0.25f,280},
-  {659,0.45f,500},{659,0.25f,280},{784,0.25f,280},{523,0.25f,280},{587,0.25f,280},
-  {659,0.60f,650},
-};
 static const MusicNote MELODY_8[] = {
   {392,0.18f,200},{392,0.18f,200},{392,0.18f,200},{523,0.55f,580},{784,0.55f,580},
   {698,0.18f,200},{659,0.18f,200},{587,0.18f,200},{1047,0.55f,580},{784,0.40f,430},
   {698,0.18f,200},{659,0.18f,200},{587,0.18f,200},{1047,0.55f,580},{784,0.50f,560},
-};
-static const MusicNote MELODY_9[] = {
-  {659,0.18f,200},{622,0.18f,200},{659,0.18f,200},{622,0.18f,200},{659,0.18f,200},
-  {494,0.18f,200},{587,0.18f,200},{523,0.18f,200},{440,0.40f,450},{262,0.18f,200},
-  {330,0.18f,200},{440,0.18f,200},{494,0.40f,450},
 };
 
 static const MusicNote MELODY_10[] = {
@@ -3830,23 +3787,6 @@ static const MusicNote MELODY_10[] = {
   {659,0.45f,500},{784,0.15f,170},{740,0.30f,330},{659,0.50f,560},{988,0.50f,560},
   {1175,0.50f,560},{1109,0.50f,560},{1047,0.50f,560},{831,0.50f,560},{1047,0.45f,500},
   {988,0.15f,170},{932,0.30f,330},{466,0.50f,560},{784,0.30f,330},{659,0.80f,900},
-};
-static const MusicNote MELODY_11[] = {
-  {440,0.20f,150},{523,0.20f,150},{587,0.40f,300},{587,0.20f,150},{587,0.20f,150},
-  {659,0.20f,150},{698,0.40f,300},{698,0.20f,150},{698,0.20f,150},{784,0.20f,150},
-  {659,0.40f,300},{659,0.20f,150},{587,0.20f,150},{523,0.20f,150},{523,0.20f,150},
-  {587,0.40f,450},{440,0.20f,150},{523,0.20f,150},{587,0.40f,300},{587,0.20f,150},
-  {587,0.20f,150},{659,0.20f,150},{698,0.40f,300},{698,0.20f,150},{698,0.20f,150},
-  {784,0.20f,150},{880,0.40f,300},{880,0.20f,150},{932,0.20f,150},{880,0.20f,150},
-  {784,0.20f,150},{659,0.50f,560},
-};
-static const MusicNote MELODY_12[] = {
-  {392,0.40f,300},{523,0.40f,300},{622,0.20f,150},{698,0.20f,150},{392,0.40f,300},
-  {523,0.40f,300},{622,0.20f,150},{698,0.20f,150},{392,0.40f,300},{523,0.40f,300},
-  {622,0.20f,150},{698,0.20f,150},{392,0.40f,300},{523,0.40f,300},{622,0.20f,150},
-  {698,0.20f,150},{587,0.40f,300},{392,0.40f,300},{466,0.20f,150},{523,0.20f,150},
-  {587,0.40f,300},{392,0.40f,300},{466,0.20f,150},{523,0.20f,150},{587,0.40f,300},
-  {392,0.40f,300},{466,0.20f,150},{523,0.20f,150},{587,0.70f,750},
 };
 static const MusicNote MELODY_13[] = {
   {294,0.15f,160},{294,0.15f,160},{587,0.30f,330},{440,0.30f,360},{415,0.30f,360},
@@ -3858,21 +3798,6 @@ static const MusicNote MELODY_13[] = {
   {233,0.15f,160},{233,0.15f,160},{587,0.30f,330},{440,0.30f,360},{415,0.30f,360},
   {392,0.30f,360},{349,0.15f,160},{294,0.15f,160},{349,0.15f,160},{392,0.30f,360},
 };
-static const MusicNote MELODY_14[] = {
-  {494,0.45f,500},{587,0.20f,220},{440,0.80f,880},{392,0.20f,220},{440,0.20f,220},
-  {494,0.45f,500},{587,0.20f,220},{440,0.80f,880},{494,0.45f,500},{587,0.20f,220},
-  {784,0.45f,500},{740,0.20f,220},{659,0.20f,220},{587,0.45f,500},{494,0.20f,220},
-  {440,0.45f,500},{392,0.80f,880},{494,0.45f,500},{587,0.20f,220},{440,0.80f,880},
-  {392,0.20f,220},{440,0.20f,220},{494,0.45f,500},{523,0.20f,220},{494,0.45f,500},
-  {440,0.90f,950},
-};
-static const MusicNote MELODY_15[] = {
-  {370,0.18f,400},{440,0.18f,200},{554,0.18f,400},{370,0.18f,400},{370,0.18f,200},
-  {440,0.18f,200},{622,0.18f,400},{587,0.18f,400},{587,0.18f,200},{554,0.18f,200},
-  {440,0.18f,400},{554,0.18f,200},{440,0.30f,500},{370,0.18f,400},{440,0.18f,200},
-  {554,0.18f,400},{370,0.18f,400},{370,0.18f,200},{440,0.18f,200},{622,0.18f,400},
-  {831,0.18f,400},{740,0.18f,400},{554,0.30f,500},{440,0.40f,600},
-};
 struct Melody { const MusicNote* notes; uint16_t count; const char* name; };
 static const Melody MELODIES[] = {
   { MELODY_1,  (uint16_t)(sizeof(MELODY_1)  / sizeof(MELODY_1[0])),  "IMPERIAL MARCH" },
@@ -3883,7 +3808,6 @@ static const Melody MELODIES[] = {
   { MELODY_13, (uint16_t)(sizeof(MELODY_13) / sizeof(MELODY_13[0])), "MEGALOVANIA" },
 };
 static const int MUSIC_COUNT = (int)(sizeof(MELODIES) / sizeof(MELODIES[0]));
-static const int MUSIC_PER_PAGE = 6;
 
 static void playMelody(int idx) {
   if (idx < 0 || idx >= MUSIC_COUNT) return;
@@ -4190,7 +4114,6 @@ void vescTask(void *pvParameters) {
           if ((nowAL - lastActiveMs) >= (unsigned long)autoLockTimeoutSec * 1000UL) {
             autoThrottleLock = true;
           }
-        } else {
         }
       }
 
@@ -4361,7 +4284,6 @@ void startOTA() {
   releaseGaugeCenterSprite();
   releaseGaugeBatterySprite();
   releaseGaugePowerSprite();
-  releasePopupChipSprite();
 
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
@@ -4748,7 +4670,6 @@ static void startBtBridge() {
   releaseGaugeCenterSprite();
   releaseGaugeBatterySprite();
   releaseGaugePowerSprite();
-  releasePopupChipSprite();
 
   BLEDevice::init(kBtDeviceName);
   BLEDevice::setMTU(247);
@@ -5103,7 +5024,6 @@ static void startWebDash() {
   releaseGaugeCenterSprite();
   releaseGaugeBatterySprite();
   releaseGaugePowerSprite();
-  releasePopupChipSprite();
 
   WiFi.persistent(false);
   WiFi.disconnect(true);
@@ -5360,9 +5280,81 @@ static bool batteryIsCharging() {
   return ui_currentA < -1.5f;
 }
 
+static int battFallbackLastH = -1;
+
+// Direct-to-screen battery gauge used when the off-screen sprite cannot be
+// allocated (low RAM after BLE/Wi-Fi). Mirrors the sprite's static look
+// (shell + well + gradient liquid + meniscus) so it matches the normal gauge;
+// only the animated wave/bolt are omitted.
+static void drawGaugeBatteryFallback(float pctNow) {
+  using namespace gauge_batt;
+  const float pct = (pctNow < 0) ? 0 : (pctNow > 100 ? 100 : pctNow);
+
+  const int bodyY  = CAP_H + 1;
+  const int innerX = INSET;
+  const int innerY = bodyY + INSET;
+  const int innerW = W - 2 * INSET;
+  const int innerH = H - 2 * INSET;
+  const int liquidH = (int)lroundf((pct / 100.0f) * innerH);
+  if (liquidH == battFallbackLastH) return;
+  battFallbackLastH = liquidH;
+
+  const int ox = X;
+  const int oy = Y - CAP_H - 1;
+
+  const uint16_t bg          = BG_COLOR;
+  const uint16_t accent      = themeBoostColor(batteryAccentColor(pct));
+  const uint16_t shellEdge   = lerpRgb565(accent, bg, 0.55f);
+  const uint16_t glow        = lerpRgb565(bg, accent, 0.18f);
+  const uint16_t liqBottom   = lerpRgb565(bg, accent, 0.55f);
+  const uint16_t liqMid      = accent;
+  const uint16_t liqTop      = lerpRgb565(accent, 0xFFFF, 0.20f);
+  const uint16_t surfaceHi   = lerpRgb565(accent, 0xFFFF, 0.55f);
+  const uint16_t surfaceMid  = lerpRgb565(accent, 0xFFFF, 0.30f);
+  const uint16_t wellFill    = lerpRgb565(bg, accent, 0.10f);
+
+  tft.fillRect(ox, oy, W, H + CAP_H + 1, bg);
+
+  const int capX = (W - CAP_W) / 2;
+  tft.fillRoundRect(ox + capX - 1, oy, CAP_W + 2, CAP_H + 1, 2, glow);
+  tft.fillRoundRect(ox + capX,     oy + 1, CAP_W, CAP_H, 2, shellEdge);
+
+  tft.fillRoundRect(ox, oy + bodyY, W, H, RADIUS, glow);
+  tft.fillRoundRect(ox + 1, oy + bodyY + 1, W - 2, H - 2, RADIUS - 1, bg);
+  tft.drawRoundRect(ox, oy + bodyY, W, H, RADIUS, shellEdge);
+  tft.drawRoundRect(ox + 1, oy + bodyY + 1, W - 2, H - 2, RADIUS - 1,
+                    lerpRgb565(shellEdge, bg, 0.4f));
+
+  tft.fillRoundRect(ox + innerX, oy + innerY, innerW, innerH, RADIUS - 2, wellFill);
+
+  if (liquidH > 0) {
+    const int liquidTop = innerY + innerH - liquidH;
+    const int CORNER_R = 3;
+    const int cornerInset[CORNER_R] = { 3, 2, 1 };
+    for (int row = 0; row < liquidH; ++row) {
+      const float t = (float)row / (float)liquidH;
+      const uint16_t c = (t < 0.30f) ? lerpRgb565(liqTop, liqMid, t / 0.30f)
+                                     : lerpRgb565(liqMid, liqBottom, (t - 0.30f) / 0.70f);
+      const int distFromBottom  = liquidH - 1 - row;
+      const int distFromWellTop = (innerH - liquidH) + row;
+      int inset = 0;
+      if (distFromBottom  < CORNER_R) inset = cornerInset[distFromBottom];
+      if (distFromWellTop < CORNER_R) {
+        const int topInset = cornerInset[distFromWellTop];
+        if (topInset > inset) inset = topInset;
+      }
+      const int rowW = innerW - 2 * inset;
+      if (rowW > 0) tft.drawFastHLine(ox + innerX + inset, oy + liquidTop + row, rowW, c);
+    }
+    if (liquidTop - 1 >= innerY) tft.drawFastHLine(ox + innerX + 1, oy + liquidTop - 1, innerW - 2, surfaceMid);
+    if (liquidTop     >= innerY) tft.drawFastHLine(ox + innerX + 1, oy + liquidTop,     innerW - 2, surfaceHi);
+  }
+}
+
 static void drawGaugeBatterySprite(float pctNow, float boltPhase, float boltAlpha) {
   using namespace gauge_batt;
-  if (!ensureGaugeBatterySprite()) return;
+  if (!ensureGaugeBatterySprite()) { drawGaugeBatteryFallback(pctNow); return; }
+  battFallbackLastH = -1;
 
   const uint16_t bg          = BG_COLOR;
   const uint16_t accent      = themeBoostColor(batteryAccentColor(pctNow));
@@ -5545,6 +5537,7 @@ static void updateGaugeBatteryAnimation() {
 
 static void renderGaugeBatteryImmediate() {
   if (currentScreen != SCREEN_HOME) return;
+  battFallbackLastH = -1;
   if (battFillUi < 0.0f) {
     const float t = (ui_batPercent < 0) ? 0 : (ui_batPercent > 100 ? 100 : ui_batPercent);
     battFillUi = t;
@@ -5622,9 +5615,98 @@ static uint16_t regenPowerColor(float t) {
   return                       cCyan;
 }
 
+static int pwrFallbackLastH = -1;
+
+// Direct-to-screen power gauge used when the off-screen sprite cannot be
+// allocated (low RAM after BLE/Wi-Fi). Mirrors the sprite's static look
+// (shell + well + zone-gradient fill + highlight + meniscus) so it matches
+// the normal gauge.
+static void drawGaugePowerFallback(float fill01, bool regen) {
+  using namespace gauge_pwr;
+  const int innerX = INSET;
+  const int innerY = INSET;
+  const int innerW = W - 2 * INSET;
+  const int innerH = H - 2 * INSET;
+  const float clamped = (fill01 < 0.0f) ? 0.0f : (fill01 > 1.0f ? 1.0f : fill01);
+  const int   fillH   = (int)lroundf(clamped * innerH);
+  if (fillH == pwrFallbackLastH) return;
+  pwrFallbackLastH = fillH;
+
+  const int ox = X;
+  const int oy = Y;
+
+  const uint16_t bg        = BG_COLOR;
+  const uint16_t accent    = themeBoostColor(regen ? regenPowerColor(clamped) : powerZoneColor(clamped));
+  const uint16_t shellEdge = lerpRgb565(accent, bg, 0.55f);
+  const uint16_t glow      = lerpRgb565(bg, accent, 0.16f);
+  const uint16_t wellFill  = lerpRgb565(bg, accent, 0.07f);
+
+  tft.fillRect(ox, oy, W, H, bg);
+
+  tft.fillRoundRect(ox, oy, W, H, RADIUS, glow);
+  tft.fillRoundRect(ox + 1, oy + 1, W - 2, H - 2, RADIUS - 1, bg);
+  tft.drawRoundRect(ox, oy, W, H, RADIUS, shellEdge);
+  tft.drawRoundRect(ox + 1, oy + 1, W - 2, H - 2, RADIUS - 1, lerpRgb565(shellEdge, bg, 0.4f));
+
+  tft.fillRoundRect(ox + innerX, oy + innerY, innerW, innerH, RADIUS - 2, wellFill);
+
+  if (fillH > 0) {
+    const int fillTop = innerY + innerH - fillH;
+    const int CORNER_R = 3;
+    const int cornerInset[CORNER_R] = { 3, 2, 1 };
+
+    for (int row = 0; row < fillH; ++row) {
+      const int   absRowFromBottom = fillH - 1 - row;
+      const float t = (float)absRowFromBottom / (float)(innerH - 1);
+      const uint16_t c = themeBoostColor(regen ? regenPowerColor(t) : powerZoneColor(t));
+      int inset = 0;
+      const int distFromBottom = fillH - 1 - row;
+      if (distFromBottom < CORNER_R) inset = cornerInset[distFromBottom];
+      if (fillH >= innerH && row < CORNER_R) {
+        const int topInset = cornerInset[row];
+        if (topInset > inset) inset = topInset;
+      }
+      const int rowW = innerW - 2 * inset;
+      if (rowW > 0) tft.drawFastHLine(ox + innerX + inset, oy + fillTop + row, rowW, c);
+    }
+
+    for (int row = 1; row < fillH - 1; ++row) {
+      const int   absRowFromBottom = fillH - 1 - row;
+      const float t = (float)absRowFromBottom / (float)(innerH - 1);
+      const uint16_t base = themeBoostColor(regen ? regenPowerColor(t) : powerZoneColor(t));
+      const uint16_t hi   = lerpRgb565(base, 0xFFFF, 0.22f);
+      int inset = 0;
+      const int distFromBottom = fillH - 1 - row;
+      if (distFromBottom < CORNER_R) inset = cornerInset[distFromBottom];
+      if (fillH >= innerH && row < CORNER_R) {
+        const int topInset = cornerInset[row];
+        if (topInset > inset) inset = topInset;
+      }
+      const int xPix = innerX + inset + 1;
+      if (xPix < innerX + innerW - inset - 1) tft.drawPixel(ox + xPix, oy + fillTop + row, hi);
+    }
+
+    if (fillH >= 2) {
+      const float tTop = (float)(fillH - 1) / (float)(innerH - 1);
+      const uint16_t cTop = themeBoostColor(regen ? regenPowerColor(tTop) : powerZoneColor(tTop));
+      const uint16_t hi   = lerpRgb565(cTop, 0xFFFF, 0.50f);
+      const uint16_t mid  = lerpRgb565(cTop, 0xFFFF, 0.22f);
+      int topInset = 0;
+      if (fillH >= innerH) topInset = cornerInset[0];
+      const int yHi  = fillTop;
+      const int yMid = fillTop - 1;
+      if (yMid >= innerY && innerW - 2 * topInset > 0)
+        tft.drawFastHLine(ox + innerX + topInset, oy + yMid, innerW - 2 * topInset, mid);
+      if (yHi >= innerY && innerW - 2 * topInset > 0)
+        tft.drawFastHLine(ox + innerX + topInset, oy + yHi, innerW - 2 * topInset, hi);
+    }
+  }
+}
+
 static void drawGaugePowerSprite(float fill01, bool regen) {
   using namespace gauge_pwr;
-  if (!ensureGaugePowerSprite()) return;
+  if (!ensureGaugePowerSprite()) { drawGaugePowerFallback(fill01, regen); return; }
+  pwrFallbackLastH = -1;
 
   const uint16_t bg        = BG_COLOR;
   const uint16_t accent    = themeBoostColor(regen ? regenPowerColor(fill01) : powerZoneColor(fill01));
@@ -5746,6 +5828,7 @@ static void updateGaugePowerAnimation() {
 static void renderGaugePowerImmediate() {
   using namespace gauge_pwr;
   if (currentScreen != SCREEN_HOME) return;
+  pwrFallbackLastH = -1;
 
   const bool regen = (ui_powerW < -1.0f);
   if (pwrFillUi < 0.0f) {
@@ -5851,7 +5934,7 @@ static void drawGaugeStatic() {
 
   paintArcTrack();
 
-    const int labelsY = 228;
+  const int labelsY = 228;
   tft.setFreeFont(GLCD);
   tft.setTextColor(LABEL_COLOR, BG_COLOR);
   tft.setTextDatum(MC_DATUM);
@@ -5893,7 +5976,6 @@ static void releaseGaugeCenterSprite() {
 static void drawGaugeCenterText(int speed, bool regen, bool force) {
   using namespace gauge;
   ensureGaugeCenterSprite();
-  if (!gaugeCenterInit) return;
 
   static int  lastSpeed  = -1;
   static bool lastRegen  = false;
@@ -5908,15 +5990,35 @@ static void drawGaugeCenterText(int speed, bool regen, bool force) {
   lastRegen = regen; lastOnline = online;
   gaugeCenterDirty = false;
 
+  char spdBuf[6];
+  snprintf(spdBuf, sizeof(spdBuf), "%d", speed);
+  const uint16_t sCol = regen ? cockpit::NEON_BLUE : VALUE_COLOR;
+
+  if (!gaugeCenterInit) {
+    // Low-RAM fallback: sprite could not be allocated (e.g. after BLE/Wi-Fi
+    // reserved heap).  Draw the speed straight to the panel so the number
+    // never disappears - just without the off-screen anti-flicker buffer.
+    const int x0 = CENTER_X - GAUGE_CENTER_W / 2;
+    const int y0 = CENTER_Y - GAUGE_CENTER_H / 2;
+    tft.fillRect(x0, y0, GAUGE_CENTER_W, GAUGE_CENTER_H, BG_COLOR);
+    tft.setTextFont(7);
+    tft.setTextDatum(TL_DATUM);
+    tft.setTextColor(sCol, BG_COLOR);
+    const int spdW = tft.textWidth(spdBuf);
+    tft.drawString(spdBuf, CENTER_X - spdW / 2, y0 + 30);
+    tft.setFreeFont(GLCD);
+    tft.setTextColor(LABEL_COLOR, BG_COLOR);
+    tft.setTextDatum(MC_DATUM);
+    tft.drawString("km/h", CENTER_X, y0 + GAUGE_CENTER_H - 8);
+    return;
+  }
+
   gaugeCenterSpr.fillSprite(BG_COLOR);
   const int cx = GAUGE_CENTER_W / 2;
 
-  uint16_t sCol = regen ? cockpit::NEON_BLUE : VALUE_COLOR;
   gaugeCenterSpr.setTextColor(sCol, BG_COLOR);
   gaugeCenterSpr.setTextFont(7);
   gaugeCenterSpr.setTextDatum(TL_DATUM);
-  char spdBuf[6];
-  snprintf(spdBuf, sizeof(spdBuf), "%d", speed);
   const int spdW = gaugeCenterSpr.textWidth(spdBuf);
   gaugeCenterSpr.drawString(spdBuf, cx - spdW / 2, 30);
 
@@ -5943,13 +6045,16 @@ static void drawGaugeStatusBadges(bool force) {
   if (autoThrottleLock) {
     badges[n++] = { (uint8_t)CPI_LOCK,   NEON_AMBER }; mask |= 1 << 0;
   }
-  if (disp_tempMotor >= MOTOR_TEMP_WARN_C) {
+  // Temperature / fault badges only reflect real telemetry.  While the VESC is
+  // offline (boot animation, no link) the disp_* values are placeholders, so
+  // suppress the warning icons until live data actually reports a problem.
+  if (vesc_online && disp_tempMotor >= MOTOR_TEMP_WARN_C) {
     badges[n++] = { (uint8_t)CPI_THERMO, NEON_RED };   mask |= 1 << 1;
   }
-  if (disp_tempMosfet >= FET_TEMP_WARN_C) {
+  if (vesc_online && disp_tempMosfet >= FET_TEMP_WARN_C) {
     badges[n++] = { (uint8_t)CPI_CHIP,   NEON_RED };   mask |= 1 << 2;
   }
-  if (disp_primaryFault > 0 || disp_secondaryFault > 0) {
+  if (vesc_online && (disp_primaryFault > 0 || disp_secondaryFault > 0)) {
     badges[n++] = { (uint8_t)CPI_WARN,   NEON_RED };   mask |= 1 << 3;
   }
 
@@ -5985,6 +6090,14 @@ void drawMainValuesGauge(bool forceRedraw = false) {
   drawGaugeCenterText(speedInt, regen, forceRedraw);
 
   const int valueY = 206;
+  // FF1 value digits render a few px to the right of the datum compared to the
+  // GLCD labels below them, so the numbers looked shifted right. Nudge the value
+  // column centres left so each number sits centred over its label.
+  // (Tune VALUE_DX if the calibration differs on your panel.)
+  const int VALUE_DX = 3;
+  const int volX  = 55  - VALUE_DX;
+  const int wattX = 160 - VALUE_DX;
+  const int tripX = 265 - VALUE_DX;
 
   static char lastV[12]    = "";
   static char lastW[12]    = "";
@@ -5997,7 +6110,7 @@ void drawMainValuesGauge(bool forceRedraw = false) {
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(VALUE_COLOR, BG_COLOR);
     tft.setTextPadding(70);
-    tft.drawString(bufV, 55, valueY);
+    tft.drawString(bufV, volX, valueY);
     tft.setTextPadding(0);
     snprintf(lastV, sizeof(lastV), "%s", bufV);
   }
@@ -6009,7 +6122,7 @@ void drawMainValuesGauge(bool forceRedraw = false) {
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(VALUE_COLOR, BG_COLOR);
     tft.setTextPadding(80);
-    tft.drawString(bufW, 160, valueY);
+    tft.drawString(bufW, wattX, valueY);
     tft.setTextPadding(0);
     snprintf(lastW, sizeof(lastW), "%s", bufW);
   }
@@ -6021,7 +6134,7 @@ void drawMainValuesGauge(bool forceRedraw = false) {
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(VALUE_COLOR, BG_COLOR);
     tft.setTextPadding(90);
-    tft.drawString(bufTrip, 265, valueY);
+    tft.drawString(bufTrip, tripX, valueY);
     tft.setTextPadding(0);
     snprintf(lastTrip, sizeof(lastTrip), "%s", bufTrip);
   }
@@ -6471,7 +6584,7 @@ static void handleTouchEvent() {
   bool handledHold = false;
 
   if (currentScreen == SCREEN_CAN_ID) {
-    if (inRect(touchX, touchY, 70, 90, 50, 40)) {
+    if (inRect(touchX, touchY, 70, 104, 50, 40)) {
       handledHold = true;
 
       if (millis() - lastHoldTime > timing::TOUCH_HOLD_REPEAT) {
@@ -6485,7 +6598,7 @@ static void handleTouchEvent() {
         requestSettingsSave();
       }
     }
-    else if (inRect(touchX, touchY, 200, 90, 50, 40)) {
+    else if (inRect(touchX, touchY, 200, 104, 50, 40)) {
       handledHold = true;
 
       if (millis() - lastHoldTime > timing::TOUCH_HOLD_REPEAT) {
@@ -6776,7 +6889,7 @@ static void handleTouchEvent() {
       const int topPad = 30;
       const int bottomPad = 18;
       const int avail = 240 - topPad - bottomPad;
-      const int gY     = 10;
+      const int gY     = 6;
       const int totalH = btnH * 5 + gY * 4;
       int       sY     = topPad + (avail - totalH) / 2;
       if (sY < topPad) sY = topPad;
@@ -6804,7 +6917,6 @@ static void handleTouchEvent() {
         screenNeedsRedraw = true;
       }
       else if (inRect(touchX, touchY, sX, musicY - gY / 2, btnW, btnH + gY)) {
-        musicPage = 0;
         currentScreen = SCREEN_MUSIC;
         screenNeedsRedraw = true;
       }
@@ -7032,7 +7144,7 @@ static void handleTouchEvent() {
       }
     }
     else if (currentScreen == SCREEN_CAN_ID) {
-      if (inRect(touchX, touchY, 110, 145, 100, 35)) {
+      if (inRect(touchX, touchY, 110, 204, 100, 28)) {
         currentScreen = SCREEN_SETTINGS_3;
         screenNeedsRedraw = true;
       }
