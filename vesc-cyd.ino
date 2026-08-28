@@ -11,12 +11,10 @@
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <Preferences.h>
-#include <BLEDevice.h>
-#include <BLEServer.h>
-#include <BLEUtils.h>
-#include <BLE2902.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/stream_buffer.h>
+#include "telemetry_types.h"
+#include "ble_manager.h"
 #include <cmath>
 #include <climits>
 
@@ -224,43 +222,9 @@ static const int SPEEDLIMIT_MIN_KMH = 5;
 static const int SPEEDLIMIT_MAX_KMH = 999;
 static const int SPEEDLIMIT_STEP_KMH = 1;
 
-static const char* const kBtDeviceName = "VESC-Tool";
+volatile int melodyRequest = -1;
 
-static const char* const kNusServiceUuid = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
-static const char* const kNusRxCharUuid  = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
-static const char* const kNusTxCharUuid  = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
-
-BLEServer*         bleServer         = nullptr;
-BLECharacteristic* bleTxChar         = nullptr;
-BLECharacteristic* bleRxChar         = nullptr;
-bool               btBridgeActive    = false;
-volatile int       melodyRequest     = -1;
-TaskHandle_t       btBridgeTaskHandle = nullptr;
-volatile bool      btBridgeStop      = false;
-volatile bool      btClientConnected = false;
-volatile uint16_t  bleMtuPayload     = 20;
-
-StreamBufferHandle_t bleRxStream = nullptr;
-static const size_t  BLE_RX_STREAM_SIZE = 2048;
-
-static const char* const kLockBleDeviceName = "VESC-Lock";
-static const char* const kLockServiceUuid   = "a1b2c3d4-0001-4a5b-8c6d-1234567890ab";
-static const char* const kLockCmdCharUuid   = "a1b2c3d4-0002-4a5b-8c6d-1234567890ab";
-static const char* const kLockStatusCharUuid= "a1b2c3d4-0003-4a5b-8c6d-1234567890ab";
-static const uint8_t     LOCK_STATUS_UNLOCKED = 0;
-static const uint8_t     LOCK_STATUS_LOCKED   = 1;
-static const uint8_t     LOCK_STATUS_BAD_PIN  = 2;
-static const uint8_t     LOCK_STATUS_NO_PIN   = 3;
-
-BLEServer*         lockBleServer     = nullptr;
-BLECharacteristic* lockStatusChar     = nullptr;
-bool               lockBleActive     = false;
-volatile bool      lockBleConnected  = false;
-volatile bool      lockBleCmdPending = false;
-volatile uint8_t   lockBleCmdData[8] = {0};
-volatile uint8_t   lockBleCmdLen     = 0;
-
-static const char*   kWebApSsid = "VESC-Dash";
+static const char* const kWebApSsid = "VESC-Dash";
 static const char*   kWebApPass = "vesc12345";
 WebServer            webServer(80);
 DNSServer            webDns;
@@ -287,12 +251,10 @@ static void        loadWifiCredentialsFromPrefs();
 static void        saveWifiCredentialsToPrefs();
 static void        drawWifiCfgScreen();
 static void        drawKeyboardScreen();
-static void        releaseGaugeCenterSprite();
-static void        startBtBridge();
-static void        stopBtBridge();
+void               releaseGaugeCenterSprite();
 static void        drawBtBridgeScreen();
 static void        startWebDash();
-static void        stopWebDash();
+void               stopWebDash();
 static void        drawWebDashScreen();
 static void        handleWebServer();
 static void        updateWebDashStatus();
@@ -315,15 +277,12 @@ static void        speedLimitStepKmh(int dir);
 static void        drawBluetoothGlyph(int cx, int cy, int size, uint16_t fg, uint16_t bg);
 static void        updateOtaMarqueeBar();
 static void        refreshPopupConfirmUpdate();
-static void        releaseGaugeBatterySprite();
+void               releaseGaugeBatterySprite();
 static void        updateGaugeBatteryAnimation();
 static void        renderGaugeBatteryImmediate();
-static void        releaseGaugePowerSprite();
+void               releaseGaugePowerSprite();
 static void        updateGaugePowerAnimation();
 static void        renderGaugePowerImmediate();
-static void        startLockBleService();
-static void        stopLockBleService();
-static void        notifyLockBleStatus(uint8_t status);
 
 enum CockpitIcon : uint8_t {
   CPI_NONE = 0,
@@ -364,7 +323,7 @@ static void applyThemePalette();
 static int  normalizeCanIdSetting(int value);
 static int  normalizeBatteryCells(int value);
 static int  normalizeThemeId(int value);
-static bool isValidPinText(const String& pin);
+bool isValidPinText(const String& pin);
 static void formatTempText(float t, char* out, size_t outSize);
 static void formatFaultText(int code, bool online, bool enabled,
                             char* out, size_t outSize);
@@ -518,7 +477,7 @@ static void formatDecimal(float v, int decimals, char* out, size_t sz) {
   snprintf(out, sz, "%.*f", decimals, v);
 }
 
-static bool isValidPinText(const String& pin) {
+bool isValidPinText(const String& pin) {
   if (pin.length() != 4) return false;
   for (size_t i = 0; i < pin.length(); ++i) {
     if (pin[i] < '0' || pin[i] > '9') return false;
@@ -684,52 +643,6 @@ static void saveWifiCredentialsToPrefs() {
   if (cur_s != userWifiSsid) prefs.putString("wifiSsid", userWifiSsid);
   if (cur_p != userWifiPass) prefs.putString("wifiPass", userWifiPass);
 }
-
-struct SharedTelemetry {
-  bool vesc_online;
-  unsigned long lastVescUpdate;
-
-  float disp_voltage;
-
-  float disp_currentA;
-  float disp_powerW;
-  float disp_speedKmh;
-  float start_ah;
-  float start_wh;
-  float disp_trip_km;
-  int   disp_batPercent;
-
-  int   disp_tempMosfet;
-  int   disp_tempMotor;
-  
-  float disp_ampHours;
-  float disp_wattHours;
-
-  float trip_km;
-  float tripMaxSpeedKmh;
-  float tripMaxPowerW;
-  float tripMaxCurrentA;
-
-  float allTimeSpeed;
-  float allTimePower;
-  float allTimeCurrent;
-  float allTimeFetTemp;
-  float allTimeMotTemp;
-  float allTimeOdoKm;
-
-  int primaryFault;
-  int secondaryFault;
-  float primaryTempMotor;
-  float primaryTempMosfet;
-  float secondaryTempMotor;
-  float secondaryTempMosfet;
-  bool secondaryOnline;
-  int secondaryCanId;
-
-  unsigned long lastRecordSave;
-  bool pendingRecordSave;
-  int32_t start_tachometer;
-};
 
 SharedTelemetry telemetry{};
 
@@ -1365,7 +1278,7 @@ static bool ensureStatsMidSprite() {
   return true;
 }
 
-static void releaseStatsSprites() {
+void releaseStatsSprites() {
   if (statsCellBigInit)   { statsCellBigSpr.deleteSprite();   statsCellBigInit   = false; }
   if (statsCellSmallInit) { statsCellSmallSpr.deleteSprite(); statsCellSmallInit = false; }
   if (statsCellMidInit)   { statsCellMidSpr.deleteSprite();   statsCellMidInit   = false; }
@@ -4347,431 +4260,6 @@ void stopOTA() {
   Serial.println("OTA & WiFi Disabled");
 }
 
-// =============================================================================
-//  Android lock remote BLE service
-// =============================================================================
-
-static uint8_t currentLockBleStatus() {
-  return isLocked ? LOCK_STATUS_LOCKED : LOCK_STATUS_UNLOCKED;
-}
-
-static bool lockBlePinMatches(const uint8_t* data, size_t len) {
-  if (savedPin.length() != 4 || !isValidPinText(savedPin)) return false;
-  if (data == nullptr || len < 5) return false;
-  for (int i = 0; i < 4; ++i) {
-    char c = (char)data[1 + i];
-    if (c < '0' || c > '9' || c != savedPin.charAt(i)) return false;
-  }
-  return true;
-}
-
-static void notifyLockBleStatus(uint8_t status) {
-  if (lockStatusChar == nullptr) return;
-  lockStatusChar->setValue(&status, 1);
-  if (lockBleConnected) lockStatusChar->notify();
-}
-
-class LockBleServerCallbacks : public BLEServerCallbacks {
- public:
-  void onConnect(BLEServer* server) override {
-    (void)server;
-    lockBleConnected = true;
-    notifyLockBleStatus(currentLockBleStatus());
-  }
-
-  void onDisconnect(BLEServer* server) override {
-    (void)server;
-    lockBleConnected = false;
-    if (lockBleActive) BLEDevice::startAdvertising();
-  }
-};
-
-class LockBleCmdCallbacks : public BLECharacteristicCallbacks {
- public:
-  void onWrite(BLECharacteristic* ch) override {
-    if (ch == nullptr) return;
-    const uint8_t* data = ch->getData();
-    const size_t len = ch->getLength();
-    if (data == nullptr || len == 0) return;
-
-    uint8_t n = (len > sizeof(lockBleCmdData)) ? (uint8_t)sizeof(lockBleCmdData)
-                                               : (uint8_t)len;
-    for (uint8_t i = 0; i < n; ++i) lockBleCmdData[i] = data[i];
-    lockBleCmdLen = n;
-    lockBleCmdPending = true;
-  }
-};
-
-static LockBleServerCallbacks lockBleServerCallbacks;
-static LockBleCmdCallbacks    lockBleCmdCallbacks;
-
-static void processLockBleCommand() {
-  if (!lockBleCmdPending) return;
-
-  uint8_t data[8];
-  uint8_t len = lockBleCmdLen;
-  if (len > sizeof(data)) len = sizeof(data);
-  for (uint8_t i = 0; i < len; ++i) data[i] = lockBleCmdData[i];
-  lockBleCmdPending = false;
-
-  if (len == 0) return;
-
-  static uint8_t       bleFailedCount  = 0;
-  static unsigned long bleLockoutUntil = 0;
-  if (bleLockoutUntil != 0 && bleLockoutUntil > millis()) {
-    notifyLockBleStatus(LOCK_STATUS_BAD_PIN);
-    return;
-  }
-
-  if (savedPin.length() != 4 || !isValidPinText(savedPin)) {
-    notifyLockBleStatus(LOCK_STATUS_NO_PIN);
-    return;
-  }
-  if (!lockBlePinMatches(data, len)) {
-    if (bleFailedCount < 255) ++bleFailedCount;
-    if (bleFailedCount >= 3) {
-      unsigned long d = (unsigned long)(bleFailedCount - 2) * 3000UL;
-      if (d > 30000UL) d = 30000UL;
-      bleLockoutUntil = millis() + d;
-    }
-    notifyLockBleStatus(LOCK_STATUS_BAD_PIN);
-    return;
-  }
-  bleFailedCount  = 0;
-  bleLockoutUntil = 0;
-
-  const char cmd = (char)data[0];
-  if (cmd == 'L') {
-    isLocked = true;
-    vescThrottleLockDesired = true;
-    requestSettingsSaveNow();
-    flushOdometer();
-    inputPin = "";
-    currentScreen = SCREEN_NUMPAD;
-    numpadMode = NUMPAD_UNLOCK;
-    screenNeedsRedraw = true;
-    notifyLockBleStatus(LOCK_STATUS_LOCKED);
-  } else if (cmd == 'U') {
-    isLocked = false;
-    vescThrottleLockDesired = false;
-    autoLockKick = true;
-    requestSettingsSaveNow();
-    inputPin = "";
-    if (currentScreen == SCREEN_NUMPAD) {
-      currentScreen = SCREEN_HOME;
-      screenNeedsRedraw = true;
-    }
-    if (!hasRunStartupAnim) {
-      hasRunStartupAnim = true;
-      animationDone = true;
-      precisionTimer = millis();
-    }
-    notifyLockBleStatus(LOCK_STATUS_UNLOCKED);
-  } else {
-    notifyLockBleStatus(currentLockBleStatus());
-  }
-}
-
-static void startLockBleService() {
-  if (lockBleActive || btBridgeActive) return;
-
-  BLEDevice::init(kLockBleDeviceName);
-  lockBleServer = BLEDevice::createServer();
-  if (lockBleServer == nullptr) {
-    Serial.println("Lock BLE: createServer() failed");
-    return;
-  }
-  lockBleServer->setCallbacks(&lockBleServerCallbacks);
-
-  BLEService* svc = lockBleServer->createService(kLockServiceUuid);
-  if (svc == nullptr) {
-    Serial.println("Lock BLE: createService() failed");
-    BLEDevice::deinit(false);
-    lockBleServer = nullptr;
-    return;
-  }
-
-  BLECharacteristic* cmdChar = svc->createCharacteristic(
-      kLockCmdCharUuid,
-      BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
-  if (cmdChar == nullptr) {
-    Serial.println("Lock BLE: create command characteristic failed");
-    BLEDevice::deinit(false);
-    lockBleServer = nullptr;
-    return;
-  }
-  cmdChar->setCallbacks(&lockBleCmdCallbacks);
-
-  lockStatusChar = svc->createCharacteristic(
-      kLockStatusCharUuid,
-      BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
-  if (lockStatusChar == nullptr) {
-    Serial.println("Lock BLE: create status characteristic failed");
-    BLEDevice::deinit(false);
-    lockBleServer = nullptr;
-    return;
-  }
-  lockStatusChar->addDescriptor(new BLE2902());
-  uint8_t st = currentLockBleStatus();
-  lockStatusChar->setValue(&st, 1);
-
-  svc->start();
-  BLEAdvertising* adv = BLEDevice::getAdvertising();
-  adv->addServiceUUID(kLockServiceUuid);
-  adv->setScanResponse(true);
-  adv->setMinPreferred(0x06);
-  adv->setMinPreferred(0x12);
-  BLEDevice::startAdvertising();
-
-  lockBleActive = true;
-  lockBleConnected = false;
-  Serial.println("Lock BLE service started as 'VESC-Lock'");
-}
-
-static void stopLockBleService() {
-  if (!lockBleActive && lockBleServer == nullptr) return;
-  BLEDevice::stopAdvertising();
-  if (lockBleServer != nullptr && lockBleConnected) lockBleServer->disconnect(0);
-  BLEDevice::deinit(false);
-  lockBleServer = nullptr;
-  lockStatusChar = nullptr;
-  lockBleActive = false;
-  lockBleConnected = false;
-  Serial.println("Lock BLE service stopped");
-}
-
-// =============================================================================
-//  VESC Tool BT bridge
-// =============================================================================
-
-class BtServerCallbacks : public BLEServerCallbacks {
- public:
-  void onConnect(BLEServer* server) override {
-    (void)server;
-    btClientConnected = true;
-  }
-
-  void onDisconnect(BLEServer* server) override {
-    (void)server;
-    btClientConnected = false;
-    BLEDevice::startAdvertising();
-  }
-
-  void onMtuChanged(BLEServer* server, esp_ble_gatts_cb_param_t* param) override {
-    (void)server;
-    if (param != nullptr) {
-      uint16_t mtu = param->mtu.mtu;
-      uint16_t payload = (mtu > 3) ? (mtu - 3) : 20;
-      if (payload > 244) payload = 244;
-      bleMtuPayload = payload;
-    }
-  }
-};
-
-class BtRxCallbacks : public BLECharacteristicCallbacks {
- public:
-  void onWrite(BLECharacteristic* ch) override {
-    if (ch == nullptr || bleRxStream == nullptr) return;
-    const uint8_t* data = ch->getData();
-    size_t len = ch->getLength();
-    if (data == nullptr || len == 0) return;
-    xStreamBufferSend(bleRxStream, data, len, 0);
-  }
-};
-
-static BtServerCallbacks bleServerCallbacks;
-static BtRxCallbacks     bleRxCallbacks;
-
-static void btBridgeTask(void* param) {
-  (void)param;
-  uint8_t rxBuf[256];
-  uint8_t uartBuf[256];
-
-  VESCSerial.setTimeout(5);
-
-  while (!btBridgeStop) {
-    if (bleRxStream != nullptr) {
-      size_t got = xStreamBufferReceive(bleRxStream, rxBuf, sizeof(rxBuf),
-                                        pdMS_TO_TICKS(2));
-      if (got > 0) {
-        VESCSerial.write(rxBuf, got);
-      }
-    } else {
-      vTaskDelay(pdMS_TO_TICKS(2));
-    }
-
-    int availV = VESCSerial.available();
-    if (availV > 0 && btClientConnected && bleTxChar != nullptr) {
-      uint16_t chunk = bleMtuPayload;
-      if (chunk < 20)  chunk = 20;
-      if (chunk > (uint16_t)sizeof(uartBuf)) chunk = sizeof(uartBuf);
-
-      int toRead = (availV > (int)chunk) ? (int)chunk : availV;
-      int n = VESCSerial.readBytes(uartBuf, toRead);
-      if (n > 0) {
-        bleTxChar->setValue(uartBuf, n);
-        bleTxChar->notify();
-        vTaskDelay(pdMS_TO_TICKS(1));
-      }
-    } else if (availV == 0 && bleRxStream == nullptr) {
-      vTaskDelay(pdMS_TO_TICKS(2));
-    }
-  }
-
-  btBridgeTaskHandle = nullptr;
-  vTaskDelete(nullptr);
-}
-
-static void startBtBridge() {
-  if (btBridgeActive) return;
-
-  if (webDashActive) stopWebDash();
-
-  if (lockBleActive) stopLockBleService();
-
-  auto abortStartup = [&]() {
-    if (bleRxStream != nullptr) {
-      vStreamBufferDelete(bleRxStream);
-      bleRxStream = nullptr;
-    }
-    BLEDevice::deinit(false);
-    bleServer = nullptr;
-    bleTxChar = nullptr;
-    bleRxChar = nullptr;
-    bleMtuPayload = 20;
-    vescTaskPauseRequested = false;
-  };
-
-  vescTaskPauseRequested = true;
-  for (int i = 0; i < 20 && !vescTaskPaused; ++i) {
-    vTaskDelay(pdMS_TO_TICKS(10));
-  }
-
-  while (VESCSerial.available()) VESCSerial.read();
-
-  if (telemetryMutex && xSemaphoreTake(telemetryMutex, portMAX_DELAY) == pdTRUE) {
-    telemetry.vesc_online = false;
-    xSemaphoreGive(telemetryMutex);
-  }
-  vesc_online = false;
-
-  if (bleRxStream == nullptr) {
-    bleRxStream = xStreamBufferCreate(BLE_RX_STREAM_SIZE, 1);
-    if (bleRxStream == nullptr) {
-      Serial.println("BLE: failed to create RX stream buffer");
-      vescTaskPauseRequested = false;
-      return;
-    }
-  } else {
-    xStreamBufferReset(bleRxStream);
-  }
-
-  releaseStatsSprites();
-  releaseGaugeCenterSprite();
-  releaseGaugeBatterySprite();
-  releaseGaugePowerSprite();
-
-  BLEDevice::init(kBtDeviceName);
-  BLEDevice::setMTU(247);
-
-  bleServer = BLEDevice::createServer();
-  if (bleServer == nullptr) {
-    Serial.println("BLE: createServer() failed");
-    abortStartup();
-    return;
-  }
-  bleServer->setCallbacks(&bleServerCallbacks);
-
-  BLEService* svc = bleServer->createService(kNusServiceUuid);
-  if (svc == nullptr) {
-    Serial.println("BLE: createService() failed");
-    abortStartup();
-    return;
-  }
-
-  bleTxChar = svc->createCharacteristic(
-      kNusTxCharUuid,
-      BLECharacteristic::PROPERTY_NOTIFY);
-  if (bleTxChar == nullptr) {
-    Serial.println("BLE: create TX characteristic failed");
-    abortStartup();
-    return;
-  }
-  bleTxChar->addDescriptor(new BLE2902());
-
-  bleRxChar = svc->createCharacteristic(
-      kNusRxCharUuid,
-      BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
-  if (bleRxChar == nullptr) {
-    Serial.println("BLE: create RX characteristic failed");
-    abortStartup();
-    return;
-  }
-  bleRxChar->setCallbacks(&bleRxCallbacks);
-
-  svc->start();
-
-  BLEAdvertising* adv = BLEDevice::getAdvertising();
-  adv->addServiceUUID(kNusServiceUuid);
-  adv->setScanResponse(true);
-  adv->setMinPreferred(0x06);
-  adv->setMinPreferred(0x12);
-  BLEDevice::startAdvertising();
-
-  btBridgeStop = false;
-  btClientConnected = false;
-  btBridgeActive = true;
-
-  if (btBridgeTaskHandle == nullptr) {
-    xTaskCreatePinnedToCore(
-        btBridgeTask, "btBridge", 4096, nullptr, 1, &btBridgeTaskHandle, 0);
-  }
-  Serial.println("BLE bridge started (NUS) as 'VESC-Tool'");
-}
-
-static void stopBtBridge() {
-  if (!btBridgeActive) return;
-
-  btBridgeStop = true;
-
-  const int waitIter = 50;
-  for (int i = 0; i < waitIter && btBridgeTaskHandle != nullptr; ++i) {
-    vTaskDelay(pdMS_TO_TICKS(10));
-  }
-
-  if (btBridgeTaskHandle != nullptr) {
-    TaskHandle_t h = btBridgeTaskHandle;
-    btBridgeTaskHandle = nullptr;
-    vTaskDelete(h);
-    Serial.println("BLE bridge task killed by timeout");
-  }
-
-  if (bleServer != nullptr) {
-    BLEDevice::stopAdvertising();
-    if (btClientConnected) {
-      bleServer->disconnect(0);
-    }
-  }
-  BLEDevice::deinit(false);
-  bleServer = nullptr;
-  bleTxChar = nullptr;
-  bleRxChar = nullptr;
-  bleMtuPayload = 20;
-
-  if (bleRxStream != nullptr) {
-    vStreamBufferDelete(bleRxStream);
-    bleRxStream = nullptr;
-  }
-
-  btBridgeActive    = false;
-  btClientConnected = false;
-
-  while (VESCSerial.available()) VESCSerial.read();
-
-  vescTaskPauseRequested = false;
-  Serial.println("BLE bridge stopped");
-  startLockBleService();
-}
 
 // =============================================================================
 //  Веб-панель
@@ -5086,7 +4574,7 @@ static void startWebDash() {
   Serial.println(webApIp);
 }
 
-static void stopWebDash() {
+void stopWebDash() {
   if (!webDashActive) return;
   webDns.stop();
   webServer.stop();
@@ -5236,7 +4724,7 @@ static bool ensureGaugeBatterySprite() {
   return true;
 }
 
-static void releaseGaugeBatterySprite() {
+void releaseGaugeBatterySprite() {
   if (!gaugeBattInit) return;
   gaugeBattSpr.deleteSprite();
   gaugeBattInit = false;
@@ -5580,7 +5068,7 @@ static bool ensureGaugePowerSprite() {
   return true;
 }
 
-static void releaseGaugePowerSprite() {
+void releaseGaugePowerSprite() {
   if (!gaugePwrInit) return;
   gaugePwrSpr.deleteSprite();
   gaugePwrInit = false;
@@ -5966,7 +5454,7 @@ static void ensureGaugeCenterSprite() {
   gaugeCenterDirty = true;
 }
 
-static void releaseGaugeCenterSprite() {
+void releaseGaugeCenterSprite() {
   if (!gaugeCenterInit) return;
   gaugeCenterSpr.deleteSprite();
   gaugeCenterInit = false;
